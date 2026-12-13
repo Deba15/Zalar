@@ -71,8 +71,9 @@ fn selection(items: Option<&IShellItemArray>) -> Option<Vec<PathBuf>> {
     }
 }
 
-fn is_zar(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zar")) && p.is_file()
+/// .zar vagy .zip fájl: ezeken a kibontó menüpontok jelennek meg.
+fn is_archive(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zar") || e.eq_ignore_ascii_case("zip")) && p.is_file()
 }
 
 fn stem(p: &Path) -> String {
@@ -80,7 +81,7 @@ fn stem(p: &Path) -> String {
 }
 
 /// A gyors tömörítés célarchívumának neve – ugyanaz a szabály, mint a Zalar.exe quick_target()-jében.
-fn quick_name(paths: &[PathBuf]) -> String {
+fn quick_name(paths: &[PathBuf], ext: &str) -> String {
     if paths.len() == 1 {
         let p = &paths[0];
         let base = if p.is_dir() {
@@ -88,10 +89,10 @@ fn quick_name(paths: &[PathBuf]) -> String {
         } else {
             stem(p)
         };
-        return format!("{base}.zar");
+        return format!("{base}.{ext}");
     }
     let parent = paths[0].parent().and_then(Path::file_name);
-    format!("{}.zar", parent.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archivum".into()))
+    format!("{}.{ext}", parent.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archivum".into()))
 }
 
 fn to_pwstr(s: &str) -> Result<PWSTR> {
@@ -129,6 +130,7 @@ enum Kind {
     Root,
     Add,
     Quick,
+    QuickZip,
     Open,
     ExtractHere,
     ExtractTo,
@@ -136,7 +138,7 @@ enum Kind {
     Test,
 }
 
-const SUBCOMMANDS: [Kind; 7] = [Kind::Add, Kind::Quick, Kind::Open, Kind::ExtractHere, Kind::ExtractTo, Kind::Extract, Kind::Test];
+const SUBCOMMANDS: [Kind; 8] = [Kind::Add, Kind::Quick, Kind::QuickZip, Kind::Open, Kind::ExtractHere, Kind::ExtractTo, Kind::Extract, Kind::Test];
 
 #[implement(IExplorerCommand)]
 struct Command {
@@ -150,8 +152,12 @@ impl Command {
             Kind::Root => "Zalar".into(),
             Kind::Add => "Hozzáadás az archívumhoz...".into(),
             Kind::Quick => match paths {
-                Some(p) => format!("Hozzáadás ehhez: \"{}\"", quick_name(p)),
+                Some(p) => format!("Hozzáadás ehhez: \"{}\"", quick_name(p, "zar")),
                 None => "Hozzáadás azonos nevű archívumhoz".into(),
+            },
+            Kind::QuickZip => match paths {
+                Some(p) => format!("Hozzáadás ehhez: \"{}\"", quick_name(p, "zip")),
+                None => "Hozzáadás azonos nevű ZIP-hez".into(),
             },
             Kind::Open => "Megnyitás a Zalarral".into(),
             Kind::ExtractHere => "Kibontás ide".into(),
@@ -165,10 +171,10 @@ impl Command {
     }
 
     fn visible(&self, paths: &[PathBuf]) -> bool {
-        let all_zar = paths.iter().all(|p| is_zar(p));
+        let all_zar = paths.iter().all(|p| is_archive(p));
         match self.kind {
             Kind::Root => true,
-            Kind::Add | Kind::Quick => !all_zar,
+            Kind::Add | Kind::Quick | Kind::QuickZip => !all_zar,
             Kind::Open => all_zar && paths.len() == 1,
             Kind::ExtractHere | Kind::ExtractTo | Kind::Extract | Kind::Test => all_zar,
         }
@@ -179,6 +185,7 @@ impl Command {
             Kind::Root => "",
             Kind::Add => "--add",
             Kind::Quick => "--add-quick",
+            Kind::QuickZip => "--add-quick-zip",
             Kind::Open => "--open",
             Kind::ExtractHere => "--extract-here",
             Kind::ExtractTo => "--extract-to",

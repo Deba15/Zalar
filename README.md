@@ -4,7 +4,7 @@ Maximális tömörítésre hangolt archiváló, saját `.zar` formátummal.
 
 ## Telepítés
 
-**Telepítővel (ajánlott):** futtasd a `dist\ZalarSetup-1.5.0.exe`-t. Rendszergazda jog nem kell, a program a
+**Telepítővel (ajánlott):** futtasd a `dist\ZalarSetup-1.6.0.exe`-t. Rendszergazda jog nem kell, a program a
 `%LOCALAPPDATA%\Programs\Zalar` mappába kerül. A telepítő beállítja:
 - Start menü parancsikont (és kérésre asztali ikont),
 - a `.zar` társítást és a klasszikus „Zalar ▸” jobb klikkes menüt,
@@ -13,7 +13,7 @@ Maximális tömörítésre hangolt archiváló, saját `.zar` formátummal.
 Eltávolítás: Gépház → Alkalmazások → Zalar archiváló. Az eltávolító a menüket, a társítást és a Windows 11 csomagot is
 visszavonja. Frissítéshez elég az új telepítőt futtatni.
 
-**Hordozható változat:** csomagold ki a `dist\Zalar-1.5.0-win64.zip` fájlt bárhová, majd:
+**Hordozható változat:** csomagold ki a `dist\Zalar-1.6.0-win64.zip` fájlt bárhová, majd:
 - **`Zalar.exe`**: a grafikus program
 - **`zalar-cli.exe`**: parancssor, ugyanazokkal a parancsokkal, mint lent (`zalar-cli a archivum.zar mappa`)
 
@@ -38,7 +38,8 @@ pip install -r requirements.txt
   ```
   python -m zalar a archivum.zar fajl mappa ...   # tömörítés (alapból Maximum szint)
   python -m zalar a titkos.zar mappa -e           # jelszóval (bekéri)
-  python -m zalar a csomag.zip mappa              # ZIP, amit Zalar nélkül is bárki kibont
+  python -m zalar a csomag.zip mappa              # ZIP: fájlonként a legjobb LZMA/PPMd/Deflate
+  python -m zalar a csomag.zip mappa --compat     # ZIP csak Deflate-tel: a Windows is kibontja
   python -m zalar a archivum.zar ujfajl -d docs   # MEGLÉVŐ archívumba: hozzáadás a docs mappába
   python -m zalar x archivum.zar -o celmappa      # kibontás (fájlnevek megadhatók a végén)
   python -m zalar l archivum.zar                  # listázás
@@ -48,22 +49,32 @@ pip install -r requirements.txt
   ```
   Szintek: `-l 1` gyors, `-l 2` normál, `-l 3` maximum.
 
-## ZIP kimenet
+## ZIP
 
-Ha az archívumot olyannak küldöd, akinek nincs Zalarja, készíts ZIP-et: a Windows Intézője, a 7-Zip, a WinRAR,
-a macOS és a telefonok is kibontják. A felületen az új archívum ablakában a **Formátum** választóban, parancssorban a
-`.zip` végű névvel, az Intézőben a **Gyors tömörítés: azonos nevű .zip** menüponttal kérhető. A felület megjegyzi,
-melyik formátumot választottad utoljára.
+A Zalar ZIP-et is ugyanúgy kezel, mint .zar-t: létrehozás, megnyitás és böngészés, kibontás, ellenőrzés,
+hozzáadás, törlés, jelszó, és a jobb klikkes menük is. Új archívumnál a **Formátum** választóban, parancssorban
+a `.zip` végű névvel kérhető; a felület megjegyzi, mit választottál utoljára.
 
-- Csak Deflate tömörítést használ (vagy tárolást, ha a fájl nem tömöríthető), mert azt minden kicsomagoló ismeri.
-- A **Maximum** szint Zopflival dolgozik: ez szabványos Deflate, csak alaposabb, így kb. 3–8%-kal kisebb a szokásos
-  ZIP-nél, de sokkal lassabb. 32 MB fölötti fájlokra a sima Deflate legerősebb beállítását használja,
-  64 MB fölött pedig darabonként tömörít, hogy ne kelljen az egész fájlt a memóriába tölteni.
-- A .zar-nál jellemzően nagyobb lesz, mert a ZIP nem ismeri a Zalar algoritmusait és a duplikáció-szűrést.
-- Jelszó nincs: a régi ZIP-titkosítás gyenge, az AES-es ZIP-et pedig a Windows nem tudja megnyitni.
-  Titkosításhoz .zar kell.
-- Meglévő ZIP-hez nem lehet hozzáadni; a Zalar ZIP-et nem nyit meg és nem bont ki (arra ott a Windows).
-- UTF-8 fájlnevek (ékezetek), üres mappák, módosítási dátumok, 4 GB fölötti fájlok (ZIP64) is működnek.
+**Tömörítés.** Alapból fájlonként kipróbálja az LZMA-t, a PPMd-t és a Deflate-et, és a legkisebbet tartja meg
+(szövegre szinte mindig a PPMd nyer). Ezt a 7-Zip, a WinRAR és a Windows `tar` parancsa is kibontja, a Windows
+Intézőjének saját ZIP-kezelője viszont csak a Deflate-et ismeri. Ha olyannak küldöd, akinek nincs ilyen programja,
+pipáld be a **Windows-kompatibilis ZIP** opciót (parancssorban `--compat`): ekkor csak Deflate-et használ,
+Maximum szinten Zopflival (szabványos Deflate, csak alaposabb, kb. 3–8%-kal kisebb a szokásosnál).
+
+**Mennyivel nagyobb, mint a .zar?** A ZIP minden fájlt külön tömörít, és nem szűri a duplikátumokat, ezért
+sok kis fájlnál vagy sok azonos fájlnál a .zar jóval kisebb. Egy 6,6 MB-os, 16 fájlos tesztmappán (kód, HTML,
+DLL és 3 MB tömöríthetetlen adat): .zar 3,55 MB, erős ZIP 3,61 MB, Windows-kompatibilis ZIP 3,76 MB.
+
+**Jelszó:** WinZip AES-256 (ezt a 7-Zip és a WinRAR is ismeri, a Windows saját kicsomagolója nem). A ZIP-ben
+csak a tartalom titkosítható, **a fájlnevek látszanak**; ha a neveket is rejteni kell, .zar kell. Olvasáskor a
+régi, gyenge ZipCrypto jelszavas ZIP-eket is kibontja.
+
+**Hozzáadás és törlés:** a meglévő elemek bájtra változatlanul átmásolódnak egy új fájlba (nincs
+újratömörítés), és csak a végén cseréli le a régit, így hiba vagy megszakítás esetén az eredeti érintetlen
+marad. Optimalizálásra nincs szükség: törléskor a hely azonnal felszabadul.
+
+Olvasáskor ismeri a Stored, Deflate, Deflate64, BZip2, LZMA, XZ, Zstd és PPMd tömörítést, a ZIP64-et
+(4 GB fölött), az UTF-8 és a régi kódlapos fájlneveket, és az elé fűzött adatot (önkicsomagoló ZIP).
 
 ## Hozzáadás meglévő archívumhoz
 
@@ -136,15 +147,15 @@ A `Zalar.exe` **Intéző menü** gombjával kapcsolható be, illetve távolítha
 |---|---|---|
 | fájlok, mappák | Hozzáadás az archívumhoz... | új archívum párbeszédablak (formátum, név, szint, jelszó) |
 | fájlok, mappák | Gyors tömörítés: azonos nevű .zar | `név.zar` a fájl mellé (több elemnél a mappa nevével), párbeszéd nélkül; ha már létezik, hozzáad |
-| fájlok, mappák | Gyors tömörítés: azonos nevű .zip | ugyanígy, csak ZIP-be (Maximum szinten); ha már létezik, rákérdez a felülírásra |
-| .zar fájl | Megnyitás a Zalarral | böngészés |
-| .zar fájl | Kibontás ide | a tartalom az archívum mappájába |
-| .zar fájl | Kibontás azonos nevű mappába | `név\` mappába; ha az archívumban egyetlen azonos nevű gyökérmappa van, nem ágyazza be duplán |
-| .zar fájl | Kibontás... | célmappa választása |
-| .zar fájl | Archívum ellenőrzése | ellenőrzőösszeg-vizsgálat |
+| fájlok, mappák | Gyors tömörítés: azonos nevű .zip | ugyanígy, csak ZIP-be (a felületen utoljára választott ZIP-móddal); ha már létezik, hozzáad |
+| .zar, .zip fájl | Megnyitás a Zalarral | böngészés |
+| .zar, .zip fájl | Kibontás ide | a tartalom az archívum mappájába |
+| .zar, .zip fájl | Kibontás azonos nevű mappába | `név\` mappába; ha az archívumban egyetlen azonos nevű gyökérmappa van, nem ágyazza be duplán |
+| .zar, .zip fájl | Kibontás... | célmappa választása |
+| .zar, .zip fájl | Archívum ellenőrzése | ellenőrzőösszeg-vizsgálat |
 
-A Windows 11 felső szintű menüjében (lásd lent) a „.zip” gyors menüpont még nincs meg; ott a
-„Hozzáadás az archívumhoz...” ablakban választható a ZIP.
+A .zip fájlok alapértelmezett megnyitója (dupla klikk) nem változik, csak a „Zalar ▸” almenü kerül rájuk.
+A Windows 11 felső szintű menüjében ugyanezek a pontok vannak („Hozzáadás ehhez: név.zar” és „név.zip” is).
 
 - Több kijelölt elemnél egyetlen művelet készül (az Intéző elemenként indítja a programot, a Zalar ezeket összegyűjti).
 - Ha kibontáskor már léteznek a fájlok, rákérdez: felülírás, meglévők kihagyása vagy mégse.

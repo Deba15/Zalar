@@ -3,7 +3,7 @@
 ; Felhasználónként telepít (%LOCALAPPDATA%\Programs\Zalar), rendszergazda jog nem kell.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.0"
+  #define MyAppVersion "1.6.0"
 #endif
 #ifndef CertThumb
   #define CertThumb ""

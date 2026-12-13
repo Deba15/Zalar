@@ -2,7 +2,8 @@
 
 WinRAR-szerű „Zalar ▸” almenü a jobb klikkes menüben:
   fájlokon/mappákon:  Hozzáadás az archívumhoz... | Gyors tömörítés (azonos néven .zar / .zip)
-  .zar fájlokon:      Megnyitás | Kibontás ide | Kibontás mappába | Kibontás... | Ellenőrzés
+  .zar/.zip fájlokon: Megnyitás | Kibontás ide | Kibontás mappába | Kibontás... | Ellenőrzés
+                      (a .zip alapértelmezett megnyitója nem változik, csak a Zalar almenü kerül rá)
 Windows 11-en a klasszikus menüben jelenik meg („További lehetőségek megjelenítése” / Shift + jobb klikk).
 """
 import os
@@ -27,6 +28,8 @@ ZAR_ITEMS = [
 # Ide kerül a menü (és innen is töröljük eltávolításkor)
 ADD_TARGETS = ["*", "Directory"]
 ZAR_TARGET = r"SystemFileAssociations\.zar"
+ZIP_TARGET = r"SystemFileAssociations\.zip"
+ARCHIVE_TARGETS = [ZAR_TARGET, ZIP_TARGET]
 
 
 def _launcher():
@@ -99,15 +102,18 @@ def install():
     for target in ADD_TARGETS:
         # .zar fájlokon a kibontó menü jelenik meg helyette
         _menu(rf"{target}\shell\Zalar", ADD_ITEMS, run, icon,
-              applies_to='NOT System.FileExtension:=".zar"' if target == "*" else None)
-    _menu(rf"{ZAR_TARGET}\shell\Zalar", ZAR_ITEMS, run, icon)
+              applies_to='NOT System.FileExtension:=".zar" AND NOT System.FileExtension:=".zip"'
+              if target == "*" else None)
+    for target in ARCHIVE_TARGETS:
+        _menu(rf"{target}\shell\Zalar", ZAR_ITEMS, run, icon)
     _notify()
 
 
 def uninstall(notify=True):
     for target in ADD_TARGETS:
         _delete_tree(rf"{target}\shell\Zalar")
-    _delete_tree(rf"{ZAR_TARGET}\shell\Zalar")
+    for target in ARCHIVE_TARGETS:
+        _delete_tree(rf"{target}\shell\Zalar")
     _delete_tree(PROGID)
     _delete_tree(".zar")
     if notify:

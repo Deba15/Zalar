@@ -3,8 +3,9 @@
   zalar a archivum.zar fajl1 mappa2 ...   [-l 1|2|3] [-p JELSZÓ]
       Ha az archívum már létezik, a fájlok HOZZÁADÓDNAK (újratömörítés nélkül):
       [-d CÉLMAPPA] [-u replace|skip|newer]   (-n: inkább új archívum, felülírással)
-  zalar a archivum.zip fajl1 mappa2 ...   [-l 1|2|3]
-      ZIP készítése (bármelyik kicsomagoló megnyitja); jelszó és hozzáadás nélkül, a meglévőt -n írja felül
+  zalar a archivum.zip fajl1 mappa2 ...   [-l 1|2|3] [-p JELSZÓ] [--compat]
+      ZIP: fájlonként a legjobb LZMA/PPMd/Deflate (7-Zip/WinRAR bontja ki); --compat: csak Deflate, ezt a
+      Windows is kibontja. Jelszó: AES-256. A többi parancs (x, l, t, d, hozzáadás) ZIP-re is működik.
   zalar x archivum.zar [-o CÉL] [fájlok...]
   zalar l archivum.zar
   zalar t archivum.zar
@@ -18,8 +19,8 @@ import time
 
 import os
 
-from . import (Archive, Cancelled, ZarError, WrongPassword, append, create, delete, optimize, is_encrypted,
-               LEVELS, CONFLICT_MODES)
+from . import (Cancelled, ZarError, WrongPassword, append, create, create_zip, delete, optimize, is_encrypted,
+               is_zip, open_any, LEVELS, CONFLICT_MODES)
 
 
 def human(n):
@@ -73,6 +74,8 @@ def main(argv=None):
     a.add_argument("-u", "--update", choices=CONFLICT_MODES, default="replace",
                    help="azonos nevű elemnél: replace=felülír, skip=kihagy, newer=csak ha frissebb")
     a.add_argument("-n", "--new", action="store_true", help="meglévő archívum felülírása új archívummal")
+    a.add_argument("--compat", action="store_true",
+                   help="ZIP-nél csak Deflate: nagyobb, de a Windows saját kicsomagolója is megnyitja")
 
     x = sub.add_parser("x", help="kibontás")
     x.add_argument("archive")
@@ -105,27 +108,16 @@ def main(argv=None):
         except AttributeError:
             pass
     try:
-        if args.cmd == "a" and args.archive.lower().endswith(".zip"):
-            from .zipout import create_zip
-            if args.password or args.encrypt:
-                sys.exit("Hiba: ZIP-hez nincs jelszó (a régi ZIP-titkosítás gyenge, az AES-eset a Windows nem nyitja meg)."
-                         " Titkosításhoz .zar archívumot készíts.")
-            if os.path.exists(args.archive) and not args.new:
-                sys.exit("Hiba: meglévő ZIP-hez nem lehet hozzáadni. Felülíráshoz: -n")
-            r = create_zip(args.archive, args.inputs, level=args.level, workers=args.threads, progress=_bar())
-            ratio = 100 * r["output"] / r["input"] if r["input"] else 0
-            print(f"\n{r['files']} fájl: {human(r['input'])} -> {human(r['output'])} "
-                  f"({ratio:.2f}%), {r['seconds']:.1f} mp")
-            if r["codecs"]:
-                print("Tömörítés: " + ", ".join(f"{k} x{v}" for k, v in r["codecs"].items()))
-
-        elif args.cmd == "a":
-            if not args.archive.lower().endswith(".zar"):
+        if args.cmd == "a":
+            zip_ = args.archive.lower().endswith(".zip")
+            if not zip_ and not args.archive.lower().endswith(".zar"):
                 args.archive += ".zar"
+            zmode = "compat" if args.compat else "strong"
             if os.path.exists(args.archive) and not args.new:
                 before = os.path.getsize(args.archive)
                 r = append(args.archive, args.inputs, password=_password(args, args.archive), level=args.level,
-                           dest=args.dest, on_conflict=args.update, workers=args.threads, progress=_bar())
+                           dest=args.dest, on_conflict=args.update, workers=args.threads, progress=_bar(),
+                           **({"zip_mode": zmode} if zip_ else {}))
                 print(f"\n{r['files']} fájl hozzáadva ({human(r['input'])}), az archívum "
                       f"{human(before)} -> {human(r['output'])}, {r['seconds']:.1f} mp")
                 if r["replaced"]:
@@ -134,23 +126,27 @@ def main(argv=None):
                     print(f"Kihagyva (már szerepel): {len(r['skipped'])} elem")
             else:
                 pw = args.password or (_password(args, confirm=True) if args.encrypt else None)
-                r = create(args.archive, args.inputs, level=args.level, password=pw,
-                           workers=args.threads, progress=_bar())
+                if zip_:
+                    r = create_zip(args.archive, args.inputs, level=args.level, password=pw, mode=zmode,
+                                   workers=args.threads, progress=_bar())
+                else:
+                    r = create(args.archive, args.inputs, level=args.level, password=pw,
+                               workers=args.threads, progress=_bar())
                 ratio = 100 * r["output"] / r["input"] if r["input"] else 0
                 print(f"\n{r['files']} fájl: {human(r['input'])} -> {human(r['output'])} "
                       f"({ratio:.2f}%), {r['seconds']:.1f} mp")
             if r["dup_saved"]:
                 print(f"Duplikált tartalom kiszűrve: {human(r['dup_saved'])}")
             if r["codecs"]:
-                print("Új blokkok: " + ", ".join(f"{k} x{v}" for k, v in r["codecs"].items()))
+                print(("Tömörítés: " if zip_ else "Új blokkok: ") + ", ".join(f"{k} x{v}" for k, v in r["codecs"].items()))
 
         elif args.cmd == "x":
-            with Archive(args.archive, _password(args, args.archive)) as ar:
+            with open_any(args.archive, _password(args, args.archive)) as ar:
                 n = ar.extract(args.output, args.names or None, progress=_bar())
             print(f"\n{n} elem kibontva ide: {args.output}")
 
         elif args.cmd == "l":
-            with Archive(args.archive, _password(args, args.archive)) as ar:
+            with open_any(args.archive, _password(args, args.archive)) as ar:
                 for e in ar.entries:
                     t = time.strftime("%Y-%m-%d %H:%M", time.localtime(e["m"]))
                     size = human(e["s"]) if e["t"] == "f" else "<MAPPA>"
@@ -163,11 +159,14 @@ def main(argv=None):
                           f"  ->  zalar o {args.archive}")
 
         elif args.cmd in ("d", "o"):
+            if args.cmd == "o" and is_zip(args.archive):
+                print("ZIP-nél nincs mit optimalizálni: a törlés azonnal felszabadítja a helyet.")
+                return 0
             pw = _password(args, args.archive)
             if args.cmd == "d":
                 r = delete(args.archive, args.names, password=pw)
                 print(f"Törölve: {r['files']} fájl, {r['dirs']} mappa.")
-            if args.cmd == "o" or args.optimize:
+            if (args.cmd == "o" or args.optimize) and not is_zip(args.archive):
                 r = optimize(args.archive, password=pw, level=args.level, progress=_bar())
                 if r["before"] == r["after"] and not r["dropped"] and not r["rebuilt"]:
                     print("Nincs felszabadítható hely, az archívum már optimális.")
@@ -180,7 +179,7 @@ def main(argv=None):
                 print(f"A hely (kb. {human(r['reclaimable'])}) optimalizálással szabadítható fel: zalar o {args.archive}")
 
         elif args.cmd == "t":
-            with Archive(args.archive, _password(args, args.archive)) as ar:
+            with open_any(args.archive, _password(args, args.archive)) as ar:
                 bad = ar.test(progress=_bar())
             if bad:
                 print(f"\n{len(bad)} HIBÁS fájl:")

@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QStyle, QToolBar, QTreeView, QVBoxLayout, QWidget, QAbstractItemView,
 )
 
-from . import (Archive, Cancelled, ZarError, WrongPassword, append, create, delete, optimize, is_encrypted,
-               LEVELS, __version__)
+from . import (Cancelled, ZarError, WrongPassword, append, create, create_zip, delete, optimize, is_encrypted,
+               is_zip, open_any, LEVELS, __version__)
 from .cli import human
 
 
@@ -125,10 +125,17 @@ FORMATS = {
     "zar": dict(ext=".zar", label="Zalar (.zar) – legkisebb méret, titkosítható", filter="Zalar (*.zar)",
                 levels={3: "Maximum – legkisebb méret, több algoritmust próbál (lassú)",
                         2: "Normál – nagyon jó arány, gyorsabb", 1: "Gyors – Zstandard"}),
-    "zip": dict(ext=".zip", label="ZIP (.zip) – bárhol kibontható, Zalar nélkül is", filter="ZIP (*.zip)",
-                levels={3: "Maximum – Zopfli Deflate, a legkisebb ZIP (lassú)",
-                        2: "Normál – Deflate, legerősebb beállítás", 1: "Gyors – Deflate"}),
+    "zip": dict(ext=".zip", label="ZIP (.zip) – Zalar nélkül is kibontható", filter="ZIP (*.zip)",
+                levels={3: "Maximum – fájlonként a legjobb: LZMA, PPMd vagy Deflate (lassú)",
+                        2: "Normál – PPMd a szövegekre, LZMA a többire", 1: "Gyors – Deflate"}),
 }
+ZIP_COMPAT_LEVELS = {3: "Maximum – Zopfli Deflate, a legkisebb ilyen ZIP (lassú)",
+                     2: "Normál – Deflate, legerősebb beállítás", 1: "Gyors – Deflate"}
+OPEN_FILTER = "Archívumok (*.zar *.zip);;Zalar (*.zar);;ZIP (*.zip)"
+
+
+def zip_mode():
+    return "compat" if _settings().value("zip_compat", False, type=bool) else "strong"
 
 
 def _settings():
@@ -172,6 +179,9 @@ class CreateDialog(QDialog):
         for lv in (3, 2, 1):
             self.level.addItem("", lv)
         form.addRow("Tömörítés:", self.level)
+        self.compat = QCheckBox("Windows-kompatibilis ZIP: csak Deflate (nagyobb, de a Windows is kibontja)")
+        self.compat.setChecked(zip_mode() == "compat")
+        form.addRow("", self.compat)
 
         self.pw = QLineEdit()
         self.pw.setEchoMode(QLineEdit.Password)
@@ -185,11 +195,13 @@ class CreateDialog(QDialog):
         form.addRow("Jelszó újra:", self.pw2)
         form.addRow("", show)
         self.info = QLabel()
+        self.info.setWordWrap(True)
         self.info.setStyleSheet("color:#9aa")
         form.addRow("", self.info)
-        self.pw_widgets = (self.pw, self.pw2, show)
         lay.addLayout(form)
         self.fmt.currentIndexChanged.connect(self._format_changed)
+        self.compat.toggled.connect(self._format_changed)
+        self.pw.textChanged.connect(self._format_changed)
         self._format_changed()
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -203,22 +215,31 @@ class CreateDialog(QDialog):
     def format(self):
         return self.fmt.currentData()
 
+    @property
+    def zip_mode(self):
+        return "compat" if self.compat.isChecked() else "strong"
+
     def _format_changed(self):
         f = FORMATS[self.format]
+        zip_ = self.format == "zip"
+        levels = ZIP_COMPAT_LEVELS if zip_ and self.compat.isChecked() else f["levels"]
         for i in range(self.level.count()):
-            self.level.setItemText(i, f["levels"][self.level.itemData(i)])
+            self.level.setItemText(i, levels[self.level.itemData(i)])
         p = self.path.text().strip()
         root, ext = os.path.splitext(p)
-        if ext.lower() in (".zar", ".zip"):
+        if ext.lower() in (".zar", ".zip") and ext.lower() != f["ext"]:
             self.path.setText(root + f["ext"])
-        zip_ = self.format == "zip"
-        for w in self.pw_widgets:
-            w.setEnabled(not zip_)
-        if zip_:
-            self.pw.clear()
-            self.pw2.clear()
-        self.info.setText("ZIP-hez nincs jelszó: a régi ZIP-titkosítás gyenge, az AES-eset a Windows nem nyitja meg."
-                          if zip_ else "AES-256-GCM titkosítás – a fájlnevek is rejtve maradnak.")
+        self.compat.setVisible(zip_)
+        if not zip_:
+            text = "AES-256-GCM titkosítás – a fájlnevek is rejtve maradnak."
+        elif not self.compat.isChecked():
+            text = ("Kibontáshoz 7-Zip, WinRAR vagy hasonló program kell (a Windows sajátja nem elég). "
+                    "Jelszó: AES-256, de a ZIP-ben a fájlnevek látszanak.")
+        elif self.pw.text():
+            text = "Jelszóval (AES-256) a Windows saját kicsomagolója már nem nyitja meg, csak a 7-Zip, WinRAR és hasonlók."
+        else:
+            text = "Bármelyik kicsomagoló megnyitja, a Windows is. Jelszó: AES-256, a fájlnevek látszanak."
+        self.info.setText(text)
 
     def _browse(self):
         f = FORMATS[self.format]
@@ -258,9 +279,12 @@ class AddDialog(QDialog):
         self.dest.setPlaceholderText("(gyökér)")
         form.addRow("Célmappa:", self.dest)
         self.level = QComboBox()
-        self.level.addItem("Maximum – legkisebb méret (lassú)", 3)
-        self.level.addItem("Normál – gyorsabb", 2)
-        self.level.addItem("Gyors – Zstandard", 1)
+        if archive_name.lower().endswith(".zip"):
+            levels = ZIP_COMPAT_LEVELS if zip_mode() == "compat" else FORMATS["zip"]["levels"]
+        else:
+            levels = {3: "Maximum – legkisebb méret (lassú)", 2: "Normál – gyorsabb", 1: "Gyors – Zstandard"}
+        for lv in (3, 2, 1):
+            self.level.addItem(levels[lv], lv)
         form.addRow("Tömörítés:", self.level)
         self.conflict = QComboBox()
         self.conflict.addItem("Felülírás", "replace")
@@ -307,7 +331,7 @@ class MainWindow(QMainWindow):
 
         self.a_add = act("Hozzáadás", QStyle.SP_FileDialogNewFolder, self.add_files, "")
         self.a_folder = act("Mappa", QStyle.SP_DirIcon, self.add_folder, "")
-        act("Megnyitás", QStyle.SP_DialogOpenButton, self.open_dialog, "ZAR archívum megnyitása")
+        act("Megnyitás", QStyle.SP_DialogOpenButton, self.open_dialog, "ZAR vagy ZIP archívum megnyitása")
         self.a_close = act("Bezárás", QStyle.SP_DialogCloseButton, self.close_archive, "Archívum bezárása")
         tb.addSeparator()
         self.a_extract = act("Kibontás", QStyle.SP_ArrowDown, self.extract, "Kijelölt vagy összes elem kibontása")
@@ -325,7 +349,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         v = QVBoxLayout(central)
         v.setContentsMargins(8, 8, 8, 8)
-        self.drop_hint = QLabel("Húzz ide fájlokat vagy mappákat a tömörítéshez,\nvagy egy .zar fájlt a megnyitáshoz.\n\n"
+        self.drop_hint = QLabel("Húzz ide fájlokat vagy mappákat a tömörítéshez,\nvagy egy .zar / .zip fájlt a megnyitáshoz.\n\n"
                                 "Megnyitott archívumra húzva a fájlok hozzáadódnak.")
         self.drop_hint.setAlignment(Qt.AlignCenter)
         self.drop_hint.setStyleSheet("font-size:18px; color:#8a9; border:2px dashed #456; border-radius:12px; padding:60px")
@@ -350,7 +374,7 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, e):
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        if len(paths) == 1 and paths[0].lower().endswith(".zar"):
+        if len(paths) == 1 and paths[0].lower().endswith((".zar", ".zip")):
             self.open_archive(paths[0])
         elif paths:
             self.add_or_compress(paths)
@@ -392,7 +416,7 @@ class MainWindow(QMainWindow):
         self.archive = None
 
         def job(w):
-            return append(path, paths, password=pw, level=level, dest=dest, on_conflict=mode,
+            return append(path, paths, password=pw, level=level, dest=dest, on_conflict=mode, zip_mode=zip_mode(),
                           progress=w.progress.emit, cancel=w.cancel)
 
         def done(r):
@@ -424,13 +448,16 @@ class MainWindow(QMainWindow):
         dlg = CreateDialog(self, paths)
         if dlg.exec() != QDialog.Accepted:
             return
-        out, level, pw, fmt = dlg.path.text(), dlg.level.currentData(), dlg.pw.text() or None, dlg.format
+        out, level, pw, fmt, zmode = (dlg.path.text(), dlg.level.currentData(), dlg.pw.text() or None, dlg.format,
+                                      dlg.zip_mode)
         _settings().setValue("format", fmt)
+        if fmt == "zip":
+            _settings().setValue("zip_compat", zmode == "compat")
 
         def job(w):
             if fmt == "zip":
-                from .zipout import create_zip
-                return create_zip(out, paths, level=level, progress=w.progress.emit, cancel=w.cancel)
+                return create_zip(out, paths, level=level, password=pw, mode=zmode, progress=w.progress.emit,
+                                  cancel=w.cancel)
             return create(out, paths, level=level, password=pw, progress=w.progress.emit, cancel=w.cancel)
 
         def done(r):
@@ -441,17 +468,14 @@ class MainWindow(QMainWindow):
             if r["dup_saved"]:
                 msg += f"\nDuplikátumok:\t{human(r['dup_saved'])} kiszűrve"
             msg += "\n\nHasznált algoritmusok: " + ", ".join(f"{k} ×{v}" for k, v in r["codecs"].items())
-            if fmt == "zip":
-                msg += f"\n\nA ZIP itt van:\n{out}"
             QMessageBox.information(self, "Kész", msg)
-            if fmt != "zip":  # ZIP-et a Zalar nem nyit meg, azt bármelyik kicsomagoló kezeli
-                self.open_archive(out, pw)
+            self.open_archive(out, pw)
 
         run_task(self, "Tömörítés", job, done)
 
     # ---- megnyitás / böngészés
     def open_dialog(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Archívum megnyitása", "", "Zalar (*.zar)")
+        p, _ = QFileDialog.getOpenFileName(self, "Archívum megnyitása", "", OPEN_FILTER)
         if p:
             self.open_archive(p)
 
@@ -462,7 +486,7 @@ class MainWindow(QMainWindow):
                                                     QLineEdit.Password)
                 if not ok:
                     return
-            ar = Archive(path, password)
+            ar = open_any(path, password)
         except WrongPassword as e:
             QMessageBox.warning(self, "Jelszó", str(e))
             return
@@ -607,7 +631,7 @@ class MainWindow(QMainWindow):
         path, pw = self.archive.path, self.password
 
         def job(w):
-            with Archive(path, pw) as ar:  # saját példány: a szál nem osztozik a fájlkezelőn
+            with open_any(path, pw) as ar:  # saját példány: a szál nem osztozik a fájlkezelőn
                 return ar.extract(dest, names or None, progress=w.progress.emit, cancel=w.cancel)
 
         def done(n):
@@ -620,7 +644,7 @@ class MainWindow(QMainWindow):
         path, pw = self.archive.path, self.password
 
         def job(w):
-            with Archive(path, pw) as ar:
+            with open_any(path, pw) as ar:
                 return ar.test(progress=w.progress.emit, cancel=w.cancel)
 
         def done(bad):
@@ -639,8 +663,9 @@ class MainWindow(QMainWindow):
             f"Fájl:\t\t{self.archive.path}\nLétrehozva:\t{created}\n\n"
             f"Fájlok:\t\t{s['files']}\nMappák:\t\t{s['dirs']}\n"
             f"Eredeti méret:\t{human(s['unpacked'])}\nTömörítve:\t{human(s['packed'])} ({ratio:.2f}%)\n"
-            f"Tömör blokkok:\t{s['blocks']}\nAlgoritmusok:\t" + ", ".join(f"{k} ×{v}" for k, v in s["codecs"].items()) +
-            f"\nTitkosítás:\t{'AES-256-GCM' if s['encrypted'] else 'nincs'}"
+            + (f"Tömör blokkok:\t{s['blocks']}\n" if s.get("format") != "zip" else "")
+            + "Algoritmusok:\t" + ", ".join(f"{k} ×{v}" for k, v in s["codecs"].items()) +
+            f"\nTitkosítás:\t{s.get('encryption') or ('AES-256-GCM' if s['encrypted'] else 'nincs')}"
             f"\nFelszabadítható:\t{'kb. ' + human(s['reclaimable']) if s['reclaimable'] else 'nincs'}")
 
     def shell_integration(self):
@@ -649,8 +674,9 @@ class MainWindow(QMainWindow):
         modern_ok = shell.modern_available()
         modern_on = modern_ok and shell.modern_installed()
         text = ("WinRAR-szerű „Zalar ▸” almenü a jobb klikkes menüben:\n\n"
-                "• fájlokon és mappákon: Hozzáadás az archívumhoz..., Hozzáadás ehhez: „név.zar”\n"
-                "• .zar fájlokon: Megnyitás, Kibontás ide, Kibontás mappába, Kibontás..., Ellenőrzés\n\n"
+                "• fájlokon és mappákon: Hozzáadás az archívumhoz..., Hozzáadás ehhez: „név.zar” / „név.zip”\n"
+                "• .zar és .zip fájlokon: Megnyitás, Kibontás ide, Kibontás mappába, Kibontás..., Ellenőrzés\n"
+                "  (a .zip alapértelmezett megnyitója nem változik)\n\n"
                 f"Klasszikus menü (és .zar társítás): {'BE' if classic_on else 'ki'}\n")
         if modern_ok:
             need = "" if shell.modern_ready() else (
@@ -700,6 +726,8 @@ class MainWindow(QMainWindow):
         on = self.archive is not None
         for a in (self.a_extract, self.a_test, self.a_info, self.a_close, self.a_delete, self.a_optimize):
             a.setEnabled(on)
+        if on and is_zip(self.archive.path):
+            self.a_optimize.setEnabled(False)  # ZIP-nél a törlés azonnal felszabadítja a helyet
         if on:
             self.a_add.setToolTip("Fájlok hozzáadása a megnyitott archívumhoz (a kijelölt mappába)")
             self.a_folder.setToolTip("Mappa hozzáadása a megnyitott archívumhoz (a kijelölt mappába)")
@@ -773,7 +801,7 @@ def _password_for(path):
         if not ok:
             return False
         try:
-            Archive(path, pw).close()
+            open_any(path, pw).close()
             return pw
         except WrongPassword:
             QMessageBox.warning(None, "Jelszó", "Hibás jelszó, próbáld újra.")
@@ -784,7 +812,7 @@ def _password_for(path):
 
 def _single_top_folder(path, pw):
     """Ha az archívum minden eleme egyetlen gyökérmappában van, annak neve (kisbetűvel), különben None."""
-    with Archive(path, pw) as ar:
+    with open_any(path, pw) as ar:
         tops = {e["p"].split("/")[0] for e in ar.entries}
         if len(tops) == 1 and any(e["p"] == next(iter(tops)) and e["t"] == "d" for e in ar.entries):
             return next(iter(tops)).lower()
@@ -793,7 +821,7 @@ def _single_top_folder(path, pw):
 
 def _conflicts(path, pw, dest):
     from .archive import _safe_join
-    with Archive(path, pw) as ar:
+    with open_any(path, pw) as ar:
         return [e["p"] for e in ar.entries if e["t"] == "f" and os.path.exists(_safe_join(dest, e["p"]))]
 
 
@@ -805,22 +833,9 @@ def run_context(action, files):
         w.compress(files)
         return QApplication.instance().exec()
 
-    if action == "--add-quick-zip":
-        from .zipout import create_zip
-        target = quick_target(files, ".zip")
-        inputs = [f for f in files if os.path.abspath(f) != os.path.abspath(target)]
-        if os.path.exists(target) and QMessageBox.question(
-                None, "Felülírás", f"{os.path.basename(target)} már létezik. Felülírod?") != QMessageBox.Yes:
-            return 1
-
-        def job(wk):
-            return create_zip(target, inputs, progress=wk.progress.emit, cancel=wk.cancel)
-
-        run_task(w, f"Tömörítés: {os.path.basename(target)}", job, lambda r: None)
-        return 0
-
-    if action == "--add-quick":
-        target = quick_target(files)
+    if action in ("--add-quick", "--add-quick-zip"):
+        zip_ = action == "--add-quick-zip"
+        target = quick_target(files, ".zip" if zip_ else ".zar")
         inputs = [f for f in files if os.path.abspath(f) != os.path.abspath(target)]
         pw = _password_for(target) if os.path.exists(target) else None
         if pw is False:
@@ -828,7 +843,10 @@ def run_context(action, files):
 
         def job(wk):
             if os.path.exists(target):
-                return append(target, inputs, password=pw, progress=wk.progress.emit, cancel=wk.cancel)
+                return append(target, inputs, password=pw, zip_mode=zip_mode(), progress=wk.progress.emit,
+                              cancel=wk.cancel)
+            if zip_:
+                return create_zip(target, inputs, mode=zip_mode(), progress=wk.progress.emit, cancel=wk.cancel)
             return create(target, inputs, progress=wk.progress.emit, cancel=wk.cancel)
 
         run_task(w, f"Tömörítés: {os.path.basename(target)}", job, lambda r: None)
@@ -840,7 +858,7 @@ def run_context(action, files):
         if not ask_dest:
             return 1
     for path in files:
-        if not path.lower().endswith(".zar"):
+        if not path.lower().endswith((".zar", ".zip")):
             continue
         pw = _password_for(path)
         if pw is False:
@@ -848,7 +866,7 @@ def run_context(action, files):
         name = os.path.basename(path)
         if action == "--test":
             def job(wk, path=path, pw=pw):
-                with Archive(path, pw) as ar:
+                with open_any(path, pw) as ar:
                     return ar.test(progress=wk.progress.emit, cancel=wk.cancel)
 
             def done(bad, name=name):
@@ -879,7 +897,7 @@ def run_context(action, files):
             overwrite = box.clickedButton() is b_yes
 
         def job(wk, path=path, pw=pw, dest=dest, overwrite=overwrite):
-            with Archive(path, pw) as ar:
+            with open_any(path, pw) as ar:
                 return ar.extract(dest, progress=wk.progress.emit, cancel=wk.cancel, overwrite=overwrite)
 
         run_task(w, f"Kibontás: {name}", job, lambda n: None)
@@ -923,7 +941,7 @@ def main():
         return
     w = MainWindow()
     w.show()
-    if args and args[0].lower().endswith(".zar"):
+    if args and args[0].lower().endswith((".zar", ".zip")):
         w.open_archive(args[0])
     sys.exit(app.exec())
 
