@@ -3,6 +3,8 @@
   zalar a archivum.zar fajl1 mappa2 ...   [-l 1|2|3] [-p JELSZÓ]
       Ha az archívum már létezik, a fájlok HOZZÁADÓDNAK (újratömörítés nélkül):
       [-d CÉLMAPPA] [-u replace|skip|newer]   (-n: inkább új archívum, felülírással)
+  zalar a archivum.zip fajl1 mappa2 ...   [-l 1|2|3]
+      ZIP készítése (bármelyik kicsomagoló megnyitja); jelszó és hozzáadás nélkül, a meglévőt -n írja felül
   zalar x archivum.zar [-o CÉL] [fájlok...]
   zalar l archivum.zar
   zalar t archivum.zar
@@ -60,7 +62,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("a", help="archívum létrehozása / fájlok hozzáadása meglévőhöz")
-    a.add_argument("archive")
+    a.add_argument("archive", help="a .zip végű név ZIP-et készít, minden más .zar-t")
     a.add_argument("inputs", nargs="+")
     a.add_argument("-l", "--level", type=int, choices=[1, 2, 3], default=3,
                    help="1=gyors, 2=normál, 3=maximum (alapértelmezett)")
@@ -103,7 +105,21 @@ def main(argv=None):
         except AttributeError:
             pass
     try:
-        if args.cmd == "a":
+        if args.cmd == "a" and args.archive.lower().endswith(".zip"):
+            from .zipout import create_zip
+            if args.password or args.encrypt:
+                sys.exit("Hiba: ZIP-hez nincs jelszó (a régi ZIP-titkosítás gyenge, az AES-eset a Windows nem nyitja meg)."
+                         " Titkosításhoz .zar archívumot készíts.")
+            if os.path.exists(args.archive) and not args.new:
+                sys.exit("Hiba: meglévő ZIP-hez nem lehet hozzáadni. Felülíráshoz: -n")
+            r = create_zip(args.archive, args.inputs, level=args.level, workers=args.threads, progress=_bar())
+            ratio = 100 * r["output"] / r["input"] if r["input"] else 0
+            print(f"\n{r['files']} fájl: {human(r['input'])} -> {human(r['output'])} "
+                  f"({ratio:.2f}%), {r['seconds']:.1f} mp")
+            if r["codecs"]:
+                print("Tömörítés: " + ", ".join(f"{k} x{v}" for k, v in r["codecs"].items()))
+
+        elif args.cmd == "a":
             if not args.archive.lower().endswith(".zar"):
                 args.archive += ".zar"
             if os.path.exists(args.archive) and not args.new:

@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 
-from PySide6.QtCore import Qt, QObject, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QObject, QSettings, QThread, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QIcon, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -121,6 +121,20 @@ def run_task(parent, title, fn, on_done, on_fail=None):
 
 # ---------------------------------------------------------------- létrehozás párbeszéd
 
+FORMATS = {
+    "zar": dict(ext=".zar", label="Zalar (.zar) – legkisebb méret, titkosítható", filter="Zalar (*.zar)",
+                levels={3: "Maximum – legkisebb méret, több algoritmust próbál (lassú)",
+                        2: "Normál – nagyon jó arány, gyorsabb", 1: "Gyors – Zstandard"}),
+    "zip": dict(ext=".zip", label="ZIP (.zip) – bárhol kibontható, Zalar nélkül is", filter="ZIP (*.zip)",
+                levels={3: "Maximum – Zopfli Deflate, a legkisebb ZIP (lassú)",
+                        2: "Normál – Deflate, legerősebb beállítás", 1: "Gyors – Deflate"}),
+}
+
+
+def _settings():
+    return QSettings("Zalar", "Zalar")
+
+
 class CreateDialog(QDialog):
     def __init__(self, parent, inputs):
         super().__init__(parent)
@@ -136,8 +150,16 @@ class CreateDialog(QDialog):
             names += f" és még {n_files - 3}"
         form.addRow("Tartalom:", QLabel(names))
 
+        self.fmt = QComboBox()
+        for key, f in FORMATS.items():
+            self.fmt.addItem(f["label"], key)
+        fmt = _settings().value("format", "zar")
+        self.fmt.setCurrentIndex(max(0, self.fmt.findData(fmt)))
+        form.addRow("Formátum:", self.fmt)
+
         base = self.inputs[0].rstrip("\\/")
-        default = (os.path.splitext(base)[0] if n_files == 1 else os.path.join(os.path.dirname(base), "archivum")) + ".zar"
+        default = (os.path.splitext(base)[0] if n_files == 1 else os.path.join(os.path.dirname(base), "archivum")) \
+            + FORMATS[self.format]["ext"]
         row = QHBoxLayout()
         self.path = QLineEdit(default)
         b = QPushButton("Tallózás...")
@@ -147,9 +169,8 @@ class CreateDialog(QDialog):
         form.addRow("Archívum:", row)
 
         self.level = QComboBox()
-        self.level.addItem("Maximum – legkisebb méret, több algoritmust próbál (lassú)", 3)
-        self.level.addItem("Normál – nagyon jó arány, gyorsabb", 2)
-        self.level.addItem("Gyors – Zstandard", 1)
+        for lv in (3, 2, 1):
+            self.level.addItem("", lv)
         form.addRow("Tömörítés:", self.level)
 
         self.pw = QLineEdit()
@@ -163,10 +184,13 @@ class CreateDialog(QDialog):
         form.addRow("Jelszó:", self.pw)
         form.addRow("Jelszó újra:", self.pw2)
         form.addRow("", show)
-        info = QLabel("AES-256-GCM titkosítás – a fájlnevek is rejtve maradnak.")
-        info.setStyleSheet("color:#9aa")
-        form.addRow("", info)
+        self.info = QLabel()
+        self.info.setStyleSheet("color:#9aa")
+        form.addRow("", self.info)
+        self.pw_widgets = (self.pw, self.pw2, show)
         lay.addLayout(form)
+        self.fmt.currentIndexChanged.connect(self._format_changed)
+        self._format_changed()
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Tömörítés")
@@ -175,8 +199,30 @@ class CreateDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
+    @property
+    def format(self):
+        return self.fmt.currentData()
+
+    def _format_changed(self):
+        f = FORMATS[self.format]
+        for i in range(self.level.count()):
+            self.level.setItemText(i, f["levels"][self.level.itemData(i)])
+        p = self.path.text().strip()
+        root, ext = os.path.splitext(p)
+        if ext.lower() in (".zar", ".zip"):
+            self.path.setText(root + f["ext"])
+        zip_ = self.format == "zip"
+        for w in self.pw_widgets:
+            w.setEnabled(not zip_)
+        if zip_:
+            self.pw.clear()
+            self.pw2.clear()
+        self.info.setText("ZIP-hez nincs jelszó: a régi ZIP-titkosítás gyenge, az AES-eset a Windows nem nyitja meg."
+                          if zip_ else "AES-256-GCM titkosítás – a fájlnevek is rejtve maradnak.")
+
     def _browse(self):
-        p, _ = QFileDialog.getSaveFileName(self, "Archívum mentése", self.path.text(), "Zalar (*.zar)")
+        f = FORMATS[self.format]
+        p, _ = QFileDialog.getSaveFileName(self, "Archívum mentése", self.path.text(), f["filter"])
         if p:
             self.path.setText(p)
 
@@ -185,8 +231,9 @@ class CreateDialog(QDialog):
             QMessageBox.warning(self, "Jelszó", "A két jelszó nem egyezik.")
             return
         p = self.path.text().strip()
-        if not p.lower().endswith(".zar"):
-            self.path.setText(p + ".zar")
+        ext = FORMATS[self.format]["ext"]
+        if not p.lower().endswith(ext):
+            self.path.setText(p + ext)
         if os.path.exists(self.path.text()) and QMessageBox.question(
                 self, "Felülírás", "A fájl már létezik. Felülírod?") != QMessageBox.Yes:
             return
@@ -377,9 +424,13 @@ class MainWindow(QMainWindow):
         dlg = CreateDialog(self, paths)
         if dlg.exec() != QDialog.Accepted:
             return
-        out, level, pw = dlg.path.text(), dlg.level.currentData(), dlg.pw.text() or None
+        out, level, pw, fmt = dlg.path.text(), dlg.level.currentData(), dlg.pw.text() or None, dlg.format
+        _settings().setValue("format", fmt)
 
         def job(w):
+            if fmt == "zip":
+                from .zipout import create_zip
+                return create_zip(out, paths, level=level, progress=w.progress.emit, cancel=w.cancel)
             return create(out, paths, level=level, password=pw, progress=w.progress.emit, cancel=w.cancel)
 
         def done(r):
@@ -390,8 +441,11 @@ class MainWindow(QMainWindow):
             if r["dup_saved"]:
                 msg += f"\nDuplikátumok:\t{human(r['dup_saved'])} kiszűrve"
             msg += "\n\nHasznált algoritmusok: " + ", ".join(f"{k} ×{v}" for k, v in r["codecs"].items())
+            if fmt == "zip":
+                msg += f"\n\nA ZIP itt van:\n{out}"
             QMessageBox.information(self, "Kész", msg)
-            self.open_archive(out, pw)
+            if fmt != "zip":  # ZIP-et a Zalar nem nyit meg, azt bármelyik kicsomagoló kezeli
+                self.open_archive(out, pw)
 
         run_task(self, "Tömörítés", job, done)
 
@@ -695,10 +749,10 @@ def dark_palette(app):
 
 # ---------------------------------------------------------------- jobb klikkes menü műveletei
 
-CONTEXT_ACTIONS = ("--add", "--add-quick", "--extract-here", "--extract-to", "--extract", "--test")
+CONTEXT_ACTIONS = ("--add", "--add-quick", "--add-quick-zip", "--extract-here", "--extract-to", "--extract", "--test")
 
 
-def quick_target(paths):
+def quick_target(paths, ext=".zar"):
     """WinRAR „Hozzáadás ehhez: név.rar” megfelelője: egy elemnél annak neve, többnél a szülőmappáé."""
     paths = [os.path.abspath(p.rstrip("\\/")) for p in paths]
     if len(paths) == 1:
@@ -707,7 +761,7 @@ def quick_target(paths):
     else:
         parent = os.path.dirname(paths[0])
         base = os.path.join(parent, os.path.basename(parent) or "archivum")
-    return base + ".zar"
+    return base + ext
 
 
 def _password_for(path):
@@ -750,6 +804,20 @@ def run_context(action, files):
         w.show()
         w.compress(files)
         return QApplication.instance().exec()
+
+    if action == "--add-quick-zip":
+        from .zipout import create_zip
+        target = quick_target(files, ".zip")
+        inputs = [f for f in files if os.path.abspath(f) != os.path.abspath(target)]
+        if os.path.exists(target) and QMessageBox.question(
+                None, "Felülírás", f"{os.path.basename(target)} már létezik. Felülírod?") != QMessageBox.Yes:
+            return 1
+
+        def job(wk):
+            return create_zip(target, inputs, progress=wk.progress.emit, cancel=wk.cancel)
+
+        run_task(w, f"Tömörítés: {os.path.basename(target)}", job, lambda r: None)
+        return 0
 
     if action == "--add-quick":
         target = quick_target(files)

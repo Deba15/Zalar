@@ -38,6 +38,7 @@ pip install -r requirements.txt
   ```
   python -m zalar a archivum.zar fajl mappa ...   # tömörítés (alapból Maximum szint)
   python -m zalar a titkos.zar mappa -e           # jelszóval (bekéri)
+  python -m zalar a csomag.zip mappa              # ZIP, amit Zalar nélkül is bárki kibont
   python -m zalar a archivum.zar ujfajl -d docs   # MEGLÉVŐ archívumba: hozzáadás a docs mappába
   python -m zalar x archivum.zar -o celmappa      # kibontás (fájlnevek megadhatók a végén)
   python -m zalar l archivum.zar                  # listázás
@@ -46,6 +47,23 @@ pip install -r requirements.txt
   python -m zalar o archivum.zar                  # optimalizálás: a törölt/felülírt adatok helyének visszanyerése
   ```
   Szintek: `-l 1` gyors, `-l 2` normál, `-l 3` maximum.
+
+## ZIP kimenet
+
+Ha az archívumot olyannak küldöd, akinek nincs Zalarja, készíts ZIP-et: a Windows Intézője, a 7-Zip, a WinRAR,
+a macOS és a telefonok is kibontják. A felületen az új archívum ablakában a **Formátum** választóban, parancssorban a
+`.zip` végű névvel, az Intézőben a **Gyors tömörítés: azonos nevű .zip** menüponttal kérhető. A felület megjegyzi,
+melyik formátumot választottad utoljára.
+
+- Csak Deflate tömörítést használ (vagy tárolást, ha a fájl nem tömöríthető), mert azt minden kicsomagoló ismeri.
+- A **Maximum** szint Zopflival dolgozik: ez szabványos Deflate, csak alaposabb, így kb. 3–8%-kal kisebb a szokásos
+  ZIP-nél, de sokkal lassabb. 32 MB fölötti fájlokra a sima Deflate legerősebb beállítását használja,
+  64 MB fölött pedig darabonként tömörít, hogy ne kelljen az egész fájlt a memóriába tölteni.
+- A .zar-nál jellemzően nagyobb lesz, mert a ZIP nem ismeri a Zalar algoritmusait és a duplikáció-szűrést.
+- Jelszó nincs: a régi ZIP-titkosítás gyenge, az AES-es ZIP-et pedig a Windows nem tudja megnyitni.
+  Titkosításhoz .zar kell.
+- Meglévő ZIP-hez nem lehet hozzáadni; a Zalar ZIP-et nem nyit meg és nem bont ki (arra ott a Windows).
+- UTF-8 fájlnevek (ékezetek), üres mappák, módosítási dátumok, 4 GB fölötti fájlok (ZIP64) is működnek.
 
 ## Hozzáadás meglévő archívumhoz
 
@@ -116,13 +134,17 @@ A `Zalar.exe` **Intéző menü** gombjával kapcsolható be, illetve távolítha
 
 | Hol | Menüpont | Mit csinál |
 |---|---|---|
-| fájlok, mappák | Hozzáadás az archívumhoz... | új archívum párbeszédablak (név, szint, jelszó) |
+| fájlok, mappák | Hozzáadás az archívumhoz... | új archívum párbeszédablak (formátum, név, szint, jelszó) |
 | fájlok, mappák | Gyors tömörítés: azonos nevű .zar | `név.zar` a fájl mellé (több elemnél a mappa nevével), párbeszéd nélkül; ha már létezik, hozzáad |
+| fájlok, mappák | Gyors tömörítés: azonos nevű .zip | ugyanígy, csak ZIP-be (Maximum szinten); ha már létezik, rákérdez a felülírásra |
 | .zar fájl | Megnyitás a Zalarral | böngészés |
 | .zar fájl | Kibontás ide | a tartalom az archívum mappájába |
 | .zar fájl | Kibontás azonos nevű mappába | `név\` mappába; ha az archívumban egyetlen azonos nevű gyökérmappa van, nem ágyazza be duplán |
 | .zar fájl | Kibontás... | célmappa választása |
 | .zar fájl | Archívum ellenőrzése | ellenőrzőösszeg-vizsgálat |
+
+A Windows 11 felső szintű menüjében (lásd lent) a „.zip” gyors menüpont még nincs meg; ott a
+„Hozzáadás az archívumhoz...” ablakban választható a ZIP.
 
 - Több kijelölt elemnél egyetlen művelet készül (az Intéző elemenként indítja a programot, a Zalar ezeket összegyűjti).
 - Ha kibontáskor már léteznek a fájlok, rákérdez: felülírás, meglévők kihagyása vagy mégse.

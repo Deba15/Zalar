@@ -1,7 +1,7 @@
 """Windows Intéző integráció (csak HKCU, nem kell rendszergazda).
 
 WinRAR-szerű „Zalar ▸” almenü a jobb klikkes menüben:
-  fájlokon/mappákon:  Hozzáadás az archívumhoz... | Gyors tömörítés (azonos néven .zar)
+  fájlokon/mappákon:  Hozzáadás az archívumhoz... | Gyors tömörítés (azonos néven .zar / .zip)
   .zar fájlokon:      Megnyitás | Kibontás ide | Kibontás mappába | Kibontás... | Ellenőrzés
 Windows 11-en a klasszikus menüben jelenik meg („További lehetőségek megjelenítése” / Shift + jobb klikk).
 """
@@ -15,6 +15,7 @@ CLASSES = r"Software\Classes"
 ADD_ITEMS = [
     ("01add", "Hozzáadás az archívumhoz...", "--add"),
     ("02quick", "Gyors tömörítés: azonos nevű .zar", "--add-quick"),
+    ("03quickzip", "Gyors tömörítés: azonos nevű .zip", "--add-quick-zip"),
 ]
 ZAR_ITEMS = [
     ("01open", "Megnyitás a Zalarral", ""),
