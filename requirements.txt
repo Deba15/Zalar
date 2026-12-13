@@ -1,0 +1,5 @@
+zstandard>=0.25
+brotli>=1.1
+pyppmd>=1.1
+cryptography>=42
+PySide6>=6.7

@@ -1,0 +1,19 @@
+# Build-kimenet
+dist/
+build/_work/
+build/*.log
+shellext/target/
+
+# Microsoft SDK eszközök (harmadik fél, NuGet-ből letölthető, nem terjesztjük)
+build/tools/
+
+# Python
+__pycache__/
+*.pyc
+
+# Aláíró kulcsok, titkok
+*.pfx
+*.p12
+*.key
+*.pem
+.env

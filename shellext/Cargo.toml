@@ -1,0 +1,31 @@
+[package]
+name = "zalar_shell"
+version = "1.5.0"
+edition = "2024"
+description = "Zalar - Windows 11 Intéző menübővítmény (IExplorerCommand)"
+
+[lib]
+name = "ZalarShell"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-core = "0.58"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+# panic = "unwind" marad: minden COM-belépési pont catch_unwind-dal védett, így egy hiba
+# legfeljebb E_FAIL-t ad, és nem állítja le az Intézőt (abort esetén az egész explorer.exe leállna)
